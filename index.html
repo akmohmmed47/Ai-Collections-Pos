@@ -1581,5 +1581,29 @@ const AFTER={
 fbBoot();
 const dkb=document.getElementById('dkbtn');if(dkb)dkb.textContent=document.documentElement.getAttribute('data-theme')==='dark'?'☀️':'🌙';
 </script>
+  <script type="module">
+  // Import the functions you need from the SDKs you need
+  import { initializeApp } from "https://www.gstatic.com/firebasejs/13.5.0/firebase-app.js";
+  import { getAnalytics } from "https://www.gstatic.com/firebasejs/13.5.0/firebase-analytics.js";
+  // TODO: Add SDKs for Firebase products that you want to use
+  // https://firebase.google.com/docs/web/setup#available-libraries
+
+  // Your web app's Firebase configuration
+  // For Firebase JS SDK v7.20.0 and later, measurementId is optional
+  const firebaseConfig = {
+    apiKey: "AIzaSyAlEg4CFAJYtG9fwYHuB2IpZXVs1aDxdUg",
+    authDomain: "ai-collections-pos.firebaseapp.com",
+    databaseURL: "https://ai-collections-pos-default-rtdb.firebaseio.com",
+    projectId: "ai-collections-pos",
+    storageBucket: "ai-collections-pos.firebasestorage.app",
+    messagingSenderId: "528605561043",
+    appId: "1:528605561043:web:1df12e4a3f8820f19d5426",
+    measurementId: "G-PY3W2HRRXF"
+  };
+
+  // Initialize Firebase
+  const app = initializeApp(firebaseConfig);
+  const analytics = getAnalytics(app);
+</script>
 </body>
 </html>
