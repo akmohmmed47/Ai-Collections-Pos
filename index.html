@@ -206,6 +206,14 @@ tbody tr:hover td{background:var(--s2);}
 ::-webkit-scrollbar{width:4px;height:4px;}
 ::-webkit-scrollbar-track{background:transparent;}
 ::-webkit-scrollbar-thumb{background:#CBD5E1;border-radius:4px;}
+.lf{width:100%;max-width:340px;background:#1E293B;border:1px solid #334155;border-radius:12px;padding:18px;}
+.lf label{display:block;font-size:10px;font-weight:600;color:#94A3B8;margin-bottom:4px;text-transform:uppercase;letter-spacing:.4px;}
+.lf input{width:100%;padding:10px 12px;margin-bottom:12px;background:#0F172A;border:1.5px solid #334155;border-radius:8px;color:#fff;font-size:14px;font-family:inherit;outline:none;}
+.lf input:focus{border-color:#3B82F6;}
+.lf .lb{width:100%;padding:11px;background:#1D4ED8;color:#fff;border:none;border-radius:8px;font-size:14px;font-weight:700;font-family:inherit;cursor:pointer;}
+.lf .lb:disabled{opacity:.6;cursor:wait;}
+.lf .lk{display:block;text-align:center;margin-top:10px;font-size:11px;color:#60A5FA;cursor:pointer;background:none;border:none;font-family:inherit;width:100%;}
+.lerr{font-size:12px;color:#F87171;min-height:16px;margin-top:8px;text-align:center;}
 </style>
 </head>
 <body>
@@ -213,8 +221,15 @@ tbody tr:hover td{background:var(--s2);}
 <!-- LOGIN -->
 <div id="ls">
   <div class="lh"><div class="ll">🏪</div><div class="lt" id="lt">POS</div><div class="ls2" id="ls2"></div></div>
-  <div class="ug" id="ug"></div>
-  <div id="lhint" style="margin-top:14px;font-size:10px;color:#334155;text-align:center;">Default PINs — Admin: 1234 · Manager: 5678 · Cashier: 0000</div>
+  <form class="lf" id="lform" onsubmit="doLogin(event);return false;">
+    <div id="lsetup" style="display:none;"><label>Your Name</label><input id="lname" autocomplete="name" placeholder="Full name"></div>
+    <label>Email</label><input id="lemail" type="email" autocomplete="username" placeholder="you@example.com" required>
+    <label>Password</label><input id="lpass" type="password" autocomplete="current-password" placeholder="••••••••" required minlength="6">
+    <button class="lb" id="lbtn" type="submit">Login →</button>
+    <div class="lerr" id="lerr"></div>
+    <button type="button" class="lk" onclick="forgotPw()">Forgot password?</button>
+    <button type="button" class="lk" id="lsw" onclick="toggleSetup()">First-time setup (create the Admin account)</button>
+  </form>
 </div>
 <!-- APP -->
 <div id="app" style="display:none">
@@ -266,36 +281,115 @@ tbody tr:hover td{background:var(--s2);}
 </div>
 <div id="sb-ov" class="sb-ov" onclick="toggleSB()"></div>
 <div id="modal-root"></div>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
 <script>
 // ══ FIREBASE ══════════════════════════════
 const APP={id:'aic',name:'AI Collections',type:'',tagline:'Point of Sale',inv:'AIC-INV',fb:'aicollections',pinHint:false};
-let FB_URL=localStorage.getItem('sna_fb_url')||'';
+// Firebase web config: PUBLIC identifiers, NOT secrets. Real protection = Firebase Auth + database.rules.json
+const FIREBASE_CONFIG={
+  apiKey:"PASTE_API_KEY",
+  authDomain:"PASTE_PROJECT_ID.firebaseapp.com",
+  databaseURL:"https://PASTE_PROJECT_ID-default-rtdb.firebaseio.com",
+  projectId:"PASTE_PROJECT_ID",
+  appId:"PASTE_APP_ID"
+};
+let fbApp=null,fbAuth=null,fbDb=null,READY=false,ONLINE=false;
 // ══ KEYS ══════════════════════════════════
 const K={p:'sna_p',st:'sna_s',inv:'sna_i',cu:'sna_c',su:'sna_su',pu:'sna_pu',ex:'sna_ex',cfg:'sna_cfg',in:'sna_in',gn:'sna_gn',us:'sna_us',au:'sna_au',mv:'sna_mv',vt:'sna_vt',co:'sna_co',ls:'sna_ls'};
+const COLL={[K.p]:'products',[K.st]:'stockEntries',[K.inv]:'invoices',[K.cu]:'customers',[K.su]:'suppliers',[K.pu]:'purchases',[K.ex]:'expenses',[K.mv]:'movements',[K.au]:'audit',[K.us]:'users'};
+const OBJ={[K.cfg]:'cfg',[K.vt]:'vat',[K.co]:'company'};
+const NO_DELETE=new Set([K.inv,K.au,K.mv,K.st,K.pu]);   // never deleted (audit trail)
+const READ_ROLE={[K.p]:'cashier',[K.cu]:'cashier',[K.inv]:'cashier',[K.st]:'manager',[K.su]:'manager',[K.pu]:'manager',[K.ex]:'manager',[K.mv]:'manager',[K.au]:'admin',[K.us]:'admin'};
+const RANK={cashier:1,manager:2,admin:3};
+const canRead=k=>!!CU&&RANK[CU.role]>=RANK[READ_ROLE[k]];
+// ══ LOCAL CACHE + DATABASE FACADE (same db.get/db.set the screens already use) ══
+const CK=k=>'c2_'+k;   // new cache keys: the OLD data in sna_* is never touched
+const cget=k=>{try{return JSON.parse(localStorage.getItem(CK(k)));}catch{return null;}};
+const cset=(k,v)=>{try{localStorage.setItem(CK(k),JSON.stringify(v));}catch(e){console.warn('cache full',e);}};
+const cv=v=>v===undefined?null:JSON.parse(JSON.stringify(v));
 const db={
-  get:k=>JSON.parse(localStorage.getItem(k)||'[]'),
-  set:(k,v)=>{localStorage.setItem(k,JSON.stringify(v));fbp(k,v);},
-  go:(k,d={})=>JSON.parse(localStorage.getItem(k)||JSON.stringify(d)),
-  so:(k,v)=>{localStorage.setItem(k,JSON.stringify(v));fbp(k,v);}
+  get:k=>cget(k)||[],
+  go:(k,d={})=>cget(k)||d,
+  set(k,arr){const rd=canRead(k);const old=rd?(cget(k)||[]):[];cset(k,rd?arr:[]);return pushColl(k,old,arr);},
+  so(k,v){cset(k,v);return pushObj(k,v);}
 };
-function fbp(k,v){if(!FB_URL)return;fetch(`${FB_URL}/${APP.fb}/${k}.json`,{method:'PUT',body:JSON.stringify(v)}).catch(()=>{});}
-async function syncFB(){
-  if(!FB_URL){setSS('off');return;}setSS('ing');
-  try{const r=await fetch(`${FB_URL}/${APP.fb}.json`);if(!r.ok)throw 0;
-  const d=await r.json();if(d)Object.entries(d).forEach(([k,v])=>localStorage.setItem(k,JSON.stringify(v)));
-  localStorage.setItem(K.ls,new Date().toLocaleString());setSS('ok');return true;}
-  catch{setSS('err');return false;}
+function werr(e){console.error(e);const m=(e&&(e.code||e.message))||'';toast(/permission/i.test(m)?'⛔ Not allowed for your role':'❌ Could not save. Check your connection','err');}
+function lerr(path,err){console.error('listener',path,err);if(err&&/permission/i.test(err.code||err.message||''))toast('⛔ No access to '+path,'err');}
+// writes only the fields that changed, one record at a time (never overwrites whole lists).
+// Product stock is NOT written as a value: the change is applied as an atomic +/- transaction.
+function pushColl(k,old,arr){
+  if(!fbDb||!CU)return Promise.resolve();
+  const path=COLL[k];if(!path)return Promise.resolve();
+  const om={};old.forEach(r=>{om[r.id]=r;});
+  const upd={},deltas=[];
+  arr.forEach(r=>{
+    const o=om[r.id];delete om[r.id];
+    const base=path+'/'+r.id;
+    if(!o){const c=cv(r);if(k===K.p){if(c.stock)deltas.push([r.id,c.stock]);delete c.stock;}upd[base]=c;return;}
+    new Set([...Object.keys(o),...Object.keys(r)]).forEach(f=>{
+      if(k===K.p&&f==='stock'){const d=(r.stock||0)-(o.stock||0);if(d)deltas.push([r.id,d]);return;}
+      if(JSON.stringify(o[f])!==JSON.stringify(r[f]))upd[base+'/'+f]=cv(r[f]);
+    });
+  });
+  Object.keys(om).forEach(id=>{if(NO_DELETE.has(k))return;upd[path+'/'+id]=null;if(k===K.p)upd['stock/'+id]=null;});
+  const jobs=[];
+  if(Object.keys(upd).length)jobs.push(fbDb.ref().update(upd));
+  deltas.forEach(([pid,d])=>jobs.push(stockTx(pid,d)));
+  return Promise.all(jobs).catch(e=>{werr(e);resync(k);});
 }
-async function manualSync(){const ok=await syncFB();if(ok){toast('✅ Synced!');go(cur);}else toast('❌ Sync failed','err');}
-function setSS(s){const d=document.getElementById('sdot'),l=document.getElementById('slbl');if(!d)return;d.className='sdot s-'+s;l.textContent={ok:'Synced',ing:'Syncing…',err:'Error',off:'Offline'}[s]||s;}
-syncFB();setInterval(syncFB,5*60*1000);
+function pushObj(k,v){if(!fbDb||!CU||!OBJ[k])return Promise.resolve();return fbDb.ref('settings/'+OBJ[k]).set(cv(v)).catch(werr);}
+// atomic stock change. strict=true refuses to go below 0 (used for sales)
+function stockTx(pid,delta,strict){
+  return fbDb.ref('stock/'+pid).transaction(cur=>{
+    const v=(typeof cur==='number'?cur:0)+delta;
+    if(v<0)return strict?undefined:0;
+    return v;
+  });
+}
+// ══ LIVE SYNC (database -> cache -> screen) ══
+const REM={},LISTENERS=[];
+function rebuild(k){
+  const obj=REM[COLL[k]]||{};
+  let arr=Object.keys(obj).map(id=>{const r=obj[id];return(r&&typeof r==='object')?{...r,id:r.id||id}:null;}).filter(Boolean);
+  if(k===K.p){const st=REM.stock||{};arr=arr.map(p=>({...p,stock:typeof st[p.id]==='number'?st[p.id]:0}));}
+  arr.sort((a,b)=>String(a.at||'').localeCompare(String(b.at||''))||String(a.id).localeCompare(String(b.id)));
+  cset(k,arr);uiRefresh();
+}
+function resync(k){const path=COLL[k];if(!path||!fbDb||!canRead(k))return;fbDb.ref(path).once('value').then(s=>{REM[path]=s.val()||{};rebuild(k);}).catch(()=>{});}
+function listenAll(){
+  detach();const first=[];
+  const add=(path,cb)=>{const ref=fbDb.ref(path);first.push(new Promise(res=>{let done=false;
+    const h=ref.on('value',s=>{cb(s);if(!done){done=true;res();}},err=>{if(!done){done=true;res();}lerr(path,err);});
+    LISTENERS.push([ref,h]);}));};
+  Object.keys(COLL).forEach(k=>{if(canRead(k))add(COLL[k],s=>{REM[COLL[k]]=s.val()||{};rebuild(k);});});
+  add('stock',s=>{REM.stock=s.val()||{};rebuild(K.p);});
+  add('settings',s=>{const v=s.val()||{};Object.keys(OBJ).forEach(k=>{if(v[OBJ[k]]!==undefined)cset(k,v[OBJ[k]]);});uiRefresh();});
+  return Promise.all(first);
+}
+function detach(){LISTENERS.forEach(([r,h])=>{try{r.off('value',h);}catch{}});LISTENERS.length=0;}
+let _rt=null;
+function uiRefresh(){clearTimeout(_rt);_rt=setTimeout(()=>{
+  if(!CU||!READY)return;
+  if(document.getElementById('modal-root').innerHTML.trim())return;
+  const a=document.activeElement;if(a&&/INPUT|SELECT|TEXTAREA/.test(a.tagName)&&a.id!=='psq')return;
+  if(cur==='pos'){if(document.getElementById('pg'))fProds();return;}
+  if(cur==='reports'||cur==='vat'||cur==='settings')return;
+  go(cur);
+},350);}
+function setSS(s){const d=document.getElementById('sdot'),l=document.getElementById('slbl');if(!d)return;d.className='sdot s-'+s;l.textContent={ok:'Online',ing:'Connecting…',err:'Error',off:'Offline'}[s]||s;}
+function watchConn(){fbDb.ref('.info/connected').on('value',s=>{ONLINE=!!s.val();setSS(ONLINE?'ok':'off');});}
+async function manualSync(){if(!fbDb)return;setSS('ing');try{fbDb.goOnline();}catch{}setTimeout(()=>{setSS(ONLINE?'ok':'off');if(CU)go(cur);toast(ONLINE?'✅ Connected':'⚠️ Offline','ok');},800);}
+
 // ══ COMPANY & VAT ════════════════════════
 const getCo=()=>db.go(K.co,{name:APP.name,type:APP.type,address:'',phone:'',email:'',tin:'',vatReg:'',logo:'',printSize:'80mm'});
 const getVAT=()=>db.go(K.vt,{enabled:false,rate:18});
 // ══ HELPERS ═══════════════════════════════
 const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2);
-const nextInv=()=>{const n=parseInt(localStorage.getItem(K.in)||'0')+1;localStorage.setItem(K.in,n);fbp(K.in,n);return`${APP.inv}-${String(n).padStart(5,'0')}`;};
-const nextGRN=()=>{const n=parseInt(localStorage.getItem(K.gn)||'0')+1;localStorage.setItem(K.gn,n);fbp(K.gn,n);return`GRN-${String(n).padStart(4,'0')}`;};
+async function nextCounter(name,pre,pad){const r=await fbDb.ref('counters/'+name).transaction(c=>(typeof c==='number'?c:0)+1);if(!r.committed)throw new Error('counter');return pre+'-'+String(r.snapshot.val()).padStart(pad,'0');}
+const nextInv=()=>nextCounter('invoice',APP.inv,5);
+const nextGRN=()=>nextCounter('grn','GRN',4);
 const fmt=n=>'Rs. '+(parseFloat(n)||0).toLocaleString('en-US',{minimumFractionDigits:2,maximumFractionDigits:2});
 const fd=d=>new Date(d).toLocaleDateString('en-GB',{day:'2-digit',month:'short',year:'numeric'});
 const fdt=d=>new Date(d).toLocaleString('en-US',{day:'numeric',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'});
@@ -306,68 +400,100 @@ setInterval(tick,1000);tick();
 function toggleDark(){const dk=document.documentElement.getAttribute('data-theme')==='dark';const th=dk?'light':'dark';document.documentElement.setAttribute('data-theme',th);localStorage.setItem('sna_th',th);const b=document.getElementById('dkbtn');if(b)b.textContent=dk?'🌙':'☀️';}
 (function(){const th=localStorage.getItem('sna_th')||'light';document.documentElement.setAttribute('data-theme',th);})();
 // ══ AUTH / SESSION ════════════════════════
-let CU=null,LA=Date.now();
+let CU=null,LA=Date.now(),SETUP_MODE=false,SETUP=false,LOGIN_EXPLICIT=false;
 document.addEventListener('click',()=>LA=Date.now());
 document.addEventListener('keydown',()=>LA=Date.now());
-setInterval(()=>{if(CU&&Date.now()-LA>30*60*1000){audit('LOGOUT','session','','Session timeout','');CU=null;document.getElementById('app').style.display='none';document.getElementById('ls').style.display='flex';toast('⏰ Session expired','warn');}},60000);
+setInterval(()=>{if(CU&&Date.now()-LA>30*60*1000){Promise.resolve(audit('LOGOUT','session','','Session timeout','')).finally(()=>fbAuth.signOut());toast('⏰ Session expired','warn');}},60000);
 const PERMS={
   admin:['dashboard','pos','products','stock','movements','purchases','suppliers','invoices','customers','expenses','reports','vat','users','audit','settings'],
-  manager:['dashboard','pos','products','stock','movements','purchases','suppliers','invoices','customers','expenses','reports','vat','settings'],
+  manager:['dashboard','pos','products','stock','movements','purchases','suppliers','invoices','customers','expenses','reports','vat'],
   cashier:['pos','invoices','products']
 };
-function initUsers(){
-  if(!localStorage.getItem(K.us)){
-    db.set(K.us,[
-      {id:'u1',name:'Admin',role:'admin',pin:'1234',active:true,at:new Date().toISOString()},
-      {id:'u2',name:'Manager',role:'manager',pin:'5678',active:true,at:new Date().toISOString()},
-      {id:'u3',name:'Cashier 1',role:'cashier',pin:'0000',active:true,at:new Date().toISOString()}
-    ]);
-  }
+const loginMsg=m=>{const e=document.getElementById('lerr');if(e)e.textContent=m||'';};
+const lockLogin=on=>{const b=document.getElementById('lbtn');if(b)b.disabled=!!on;};
+function authMsg(e){const c=(e&&e.code)||'';
+  if(c==='app/setup-closed')return 'Setup is already done (or the Database Rules are not published yet). Please use Login.';
+  if(/invalid-credential|wrong-password|user-not-found|invalid-login/.test(c))return 'Wrong email or password.';
+  if(c==='auth/too-many-requests')return 'Too many attempts. Wait a few minutes and try again.';
+  if(c==='auth/email-already-in-use')return 'That email already has an account.';
+  if(c==='auth/weak-password')return 'Password must be at least 6 characters.';
+  if(c==='auth/invalid-email')return 'Invalid email address.';
+  if(c==='auth/network-request-failed')return 'No internet connection.';
+  if(c==='auth/operation-not-allowed')return 'Enable Email/Password sign-in in Firebase Authentication.';
+  return(e&&e.message)||'Login failed.';}
+function brandLogin(){const co=getCo();document.title=(co.name||APP.name)+' — POS';const lt=document.getElementById('lt'),l2=document.getElementById('ls2');if(lt)lt.textContent=co.name||APP.name;if(l2)l2.textContent=co.type||APP.tagline;}
+function showLogin(){document.getElementById('ls').style.display='flex';document.getElementById('app').style.display='none';brandLogin();const p=document.getElementById('lpass');if(p)p.value='';}
+function toggleSetup(){SETUP_MODE=!SETUP_MODE;
+  document.getElementById('lsetup').style.display=SETUP_MODE?'block':'none';
+  document.getElementById('lbtn').textContent=SETUP_MODE?'Create Admin account →':'Login →';
+  document.getElementById('lsw').textContent=SETUP_MODE?'← Back to login':'First-time setup (create the Admin account)';
+  document.getElementById('lpass').autocomplete=SETUP_MODE?'new-password':'current-password';loginMsg('');}
+function fbBoot(){
+  brandLogin();
+  if(typeof firebase==='undefined'){loginMsg('Firebase could not load. Check your internet and refresh.');lockLogin(true);return;}
+  if(/PASTE/.test(FIREBASE_CONFIG.apiKey)){loginMsg('Firebase config is missing. Paste your project config into the file (see DEPLOY guide).');lockLogin(true);return;}
+  fbApp=firebase.initializeApp(FIREBASE_CONFIG);fbAuth=fbApp.auth();fbDb=fbApp.database();
+  watchConn();fbAuth.onAuthStateChanged(onAuth);
 }
-function renderLogin(){
-  initUsers();brandLogin();
-  const users=db.get(K.us).filter(u=>u.active);
-  const avC={admin:'av-a',manager:'av-m',cashier:'av-c'};
-  document.getElementById('ug').innerHTML=users.map(u=>`<div class="uc" onclick="pinModal('${u.id}')"><div class="uav ${avC[u.role]||'av-c'}">${u.name.slice(0,2).toUpperCase()}</div><div class="un2">${u.name}</div><div class="ur2">${u.role}</div></div>`).join('');
-  const cnt=users.length;
-  document.getElementById('ug').style.gridTemplateColumns=cnt<=2?'repeat(2,1fr)':'repeat(3,1fr)';
+const withTimeout=(p,ms)=>Promise.race([p,new Promise((_,rj)=>setTimeout(()=>rj(new Error('timeout')),ms))]);
+async function onAuth(user){
+  if(SETUP)return;
+  if(!user){stopSession();showLogin();return;}
+  try{
+    let prof;
+    try{const sn=await withTimeout(fbDb.ref('users/'+user.uid).once('value'),8000);prof=sn.val();if(prof)localStorage.setItem('c2_profile',JSON.stringify({uid:user.uid,prof}));}
+    catch(e){const c=JSON.parse(localStorage.getItem('c2_profile')||'null');if(c&&c.uid===user.uid)prof=c.prof;else throw e;}
+    if(!prof||!RANK[prof.role]){loginMsg('This account has no access yet. Ask the Admin to add you.');await fbAuth.signOut();return;}
+    if(prof.active!==true){loginMsg('Your account is disabled. Contact the Admin.');await fbAuth.signOut();return;}
+    await startSession(user,prof);
+  }catch(e){console.error(e);loginMsg('Could not load your profile. Check your internet.');try{await fbAuth.signOut();}catch{}}
 }
-function brandLogin(){
-  const co=getCo();
-  document.title=(co.name||APP.name)+' — POS';
-  const lt=document.getElementById('lt'),l2=document.getElementById('ls2'),lh=document.getElementById('lhint');
-  if(lt)lt.textContent=co.name||APP.name;
-  if(l2)l2.textContent=co.type||APP.tagline;
-  if(lh)lh.style.display=APP.pinHint?'block':'none';
+async function startSession(user,prof){
+  CU={id:user.uid,name:prof.name||user.email,role:prof.role,email:user.email};
+  LA=Date.now();READY=false;
+  document.getElementById('ls').style.display='none';document.getElementById('app').style.display='flex';
+  applyRole();
+  await Promise.race([listenAll(),new Promise(r=>setTimeout(r,7000))]);
+  READY=true;
+  const el=document.getElementById('co-disp');if(el)el.textContent=getCo().name||APP.name;
+  if(LOGIN_EXPLICIT){LOGIN_EXPLICIT=false;audit('LOGIN','session',user.uid,'','Login');}
+  go(CU.role==='cashier'?'pos':'dashboard');
 }
-function pinModal(uid2){
-  modal(`<div class="ov" style="z-index:9500;"><div class="md mds"><div class="mh"><h3>🔐 Enter PIN</h3><button class="mc" onclick="closeModal()">×</button></div>
-  <div class="mb2" style="text-align:center;">
-    <input type="password" id="pi" maxlength="6" placeholder="••••" autofocus
-      style="width:100%;padding:12px;background:var(--s2);border:1.5px solid var(--bd);border-radius:8px;color:var(--tx);font-size:26px;text-align:center;letter-spacing:8px;font-family:inherit;outline:none;margin-bottom:10px;"
-      onkeydown="if(event.key==='Enter')doLogin('${uid2}')">
-    <div id="pe" style="font-size:11px;color:#EF4444;min-height:15px;margin-bottom:8px;"></div>
-    <button class="btn bp" style="width:100%;padding:11px;font-size:14px;" onclick="doLogin('${uid2}')">Login →</button>
-  </div></div></div>`);
-  setTimeout(()=>document.getElementById('pi')?.focus(),80);
+function clearCache(){Object.keys(localStorage).filter(k=>k.startsWith('c2_')).forEach(k=>localStorage.removeItem(k));}
+function stopSession(){detach();CU=null;READY=false;clearCache();const m=document.getElementById('modal-root');if(m)m.innerHTML='';cart=[];}
+async function doLogin(e){
+  if(e)e.preventDefault();if(!fbAuth)return;
+  const email=document.getElementById('lemail').value.trim(),pw=document.getElementById('lpass').value;
+  const name=(document.getElementById('lname').value||'').trim();
+  loginMsg('');lockLogin(true);
+  try{
+    if(SETUP_MODE){if(!name){loginMsg('Enter your name.');return;}await firstSetup(name,email,pw);}
+    else{LOGIN_EXPLICIT=true;await fbAuth.signInWithEmailAndPassword(email,pw);}
+  }catch(err){LOGIN_EXPLICIT=false;loginMsg(authMsg(err));}
+  finally{lockLogin(false);}
 }
-function doLogin(uid2){
-  const pin=document.getElementById('pi')?.value;
-  const u=db.get(K.us).find(x=>x.id===uid2);
-  if(!u)return;
-  if(pin===u.pin){
-    CU=u;closeModal();
-    document.getElementById('ls').style.display='none';
-    document.getElementById('app').style.display='flex';
-    applyRole();audit('LOGIN','session',uid2,'','Login');
-    const co=getCo();const el=document.getElementById('co-disp');if(el)el.textContent=co.name||APP.name;
-    go('dashboard');
-  }else{
-    const e=document.getElementById('pe');if(e){e.textContent='❌ Wrong PIN';setTimeout(()=>e.textContent='',2000);}
-    const pi=document.getElementById('pi');if(pi)pi.value='';
-  }
+// first Admin only: allowed by the database rules ONLY while no user exists yet
+async function firstSetup(name,email,pw){
+  SETUP=true;
+  try{
+    const cred=await fbAuth.createUserWithEmailAndPassword(email,pw);
+    const prof={id:cred.user.uid,name,email,role:'admin',active:true,at:new Date().toISOString()};
+    try{await fbDb.ref('users/'+cred.user.uid).set(prof);}
+    catch(e){try{await cred.user.delete();}catch{}const er=new Error('setup');er.code='app/setup-closed';throw er;}
+    LOGIN_EXPLICIT=true;SETUP=false;await startSession(cred.user,prof);
+  }finally{SETUP=false;}
 }
-function logout(){if(!confirm('Logout?'))return;audit('LOGOUT','session','','Logout','');CU=null;document.getElementById('app').style.display='none';document.getElementById('ls').style.display='flex';renderLogin();}
+async function forgotPw(){
+  const email=document.getElementById('lemail').value.trim();if(!email){loginMsg('Type your email first.');return;}
+  try{await fbAuth.sendPasswordResetEmail(email);loginMsg('If that account exists, a reset link was emailed.');}catch(e){loginMsg(authMsg(e));}
+}
+async function logout(){if(!confirm('Logout?'))return;try{await audit('LOGOUT','session','','Logout','');}catch{}await fbAuth.signOut();}
+// create a login for a staff member without signing the Admin out (uses a second app instance)
+async function createAuthUser(email,pw){
+  let sec;try{sec=firebase.app('sec');}catch{sec=firebase.initializeApp(FIREBASE_CONFIG,'sec');}
+  const cred=await sec.auth().createUserWithEmailAndPassword(email,pw);
+  const id=cred.user.uid;await sec.auth().signOut();return id;
+}
 function applyRole(){
   if(!CU)return;
   const rb=document.getElementById('rbadge'),nb=document.getElementById('unb');
@@ -382,8 +508,7 @@ function audit(action,entity,entityId,prev,next){
   if(!CU&&action!=='LOGIN')return;
   const logs=db.get(K.au);
   logs.push({id:uid(),userId:CU?.id||'sys',userName:CU?.name||'System',role:CU?.role||'',action,entity,entityId:entityId||'',prev:typeof prev==='object'?JSON.stringify(prev):String(prev||''),next:typeof next==='object'?JSON.stringify(next):String(next||''),at:new Date().toISOString()});
-  if(logs.length>2000)logs.splice(0,logs.length-2000);
-  db.set(K.au,logs);
+  return db.set(K.au,logs);
 }
 // ══ STOCK MOVEMENT ═══════════════════════
 function logMov(pid,pname,type,qty,prev,next2,note){
@@ -563,34 +688,65 @@ function sQC(){
   const sel=document.getElementById('ccu');if(sel){const o=document.createElement('option');o.value=nc.id;o.textContent=nc.name+(nc.phone?' · '+nc.phone:'');sel.appendChild(o);sel.value=nc.id;}
   closeModal();toast(`✅ ${name} added & selected!`);
 }
-function checkout(){
+let CHK=false;
+async function checkout(){
+  if(CHK)return;
   if(!cart.length){toast('⚠️ Cart is empty!','warn');return;}
-  const sub=cart.reduce((s,c)=>s+(c.price*c.qty),0);
-  const disc=parseFloat(document.getElementById('cd2')?.value||0);
-  const tax=Math.max(0,sub-disc);const vat=getVAT();
-  const va=vat.enabled?tax*vat.rate/100:0;const dl=parseFloat(document.getElementById('cdl')?.value||0)||0;const tot=tax+va+dl;
-  const meth=document.getElementById('pm')?.value||'cash';
-  const paid=meth==='credit'?0:parseFloat(document.getElementById('pa')?.value||tot);
-  const bal=Math.max(0,tot-paid);
-  const custId=document.getElementById('ccu')?.value;
-  const custs=db.get(K.cu);const cust=custs.find(c=>c.id===custId);
-  const prods=db.get(K.p);
-  const inv={
-    id:uid(),no:nextInv(),status:'paid',
-    cashierId:CU.id,cashierName:CU.name,
-    custId:custId||null,custName:cust?.name||'Walk-in',custPhone:cust?.phone||'',
-    items:cart.map(c=>({...c})),sub,disc,taxable:tax,
-    vatEnabled:vat.enabled,vatRate:vat.rate,vatAmt:va,
-    total:tot,delivery:dl,courier:(document.getElementById('ccr')?.value||'').trim(),tracking:(document.getElementById('ctk')?.value||'').trim(),paid,balance:bal,meth,
-    status:bal<=0?'paid':paid>0?'partial':'credit',
-    at:new Date().toISOString()
-  };
-  cart.forEach(ci=>{const p=prods.find(x=>x.id===ci.id);if(p){const pv=p.stock||0;p.stock=Math.max(0,pv-ci.qty);logMov(p.id,p.name,'sale',ci.qty,pv,p.stock,`Invoice: ${inv.no}`);}});
-  db.set(K.p,prods);
-  if(cust&&bal>0){cust.credit=(cust.credit||0)+bal;db.set(K.cu,custs);}
-  const invs=db.get(K.inv);invs.push(inv);db.set(K.inv,invs);
-  audit('INVOICE_CREATED','invoice',inv.id,'',`${inv.no} — ${fmt(tot)}`);
-  cart=[];toast(`✅ ${inv.no} — Complete!`);CInv=inv;showInvM(inv);
+  if(!fbDb||!ONLINE){toast('⚠️ No internet. A sale needs a connection so stock stays correct on all devices','warn');return;}
+  CHK=true;
+  const btn=document.querySelector('.ck');if(btn){btn.disabled=true;btn.textContent='⏳ Saving…';}
+  const done=[],after={};let inv=null;
+  try{
+    const sub=cart.reduce((s,c)=>s+(c.price*c.qty),0);
+    const disc=parseFloat(document.getElementById('cd2')?.value||0);
+    const tax=Math.max(0,sub-disc);const vat=getVAT();
+    const va=vat.enabled?tax*vat.rate/100:0;const dl=parseFloat(document.getElementById('cdl')?.value||0)||0;const tot=tax+va+dl;
+    const meth=document.getElementById('pm')?.value||'cash';
+    const paid=meth==='credit'?0:parseFloat(document.getElementById('pa')?.value||tot);
+    const bal=Math.max(0,tot-paid);
+    const custId=document.getElementById('ccu')?.value;
+    const cust=db.get(K.cu).find(c=>c.id===custId);
+    inv={
+      id:uid(),no:'',
+      cashierId:CU.id,cashierName:CU.name,
+      custId:custId||null,custName:cust?.name||'Walk-in',custPhone:cust?.phone||'',
+      items:cart.map(c=>({...c})),sub,disc,taxable:tax,
+      vatEnabled:vat.enabled,vatRate:vat.rate,vatAmt:va,
+      total:tot,delivery:dl,courier:(document.getElementById('ccr')?.value||'').trim(),tracking:(document.getElementById('ctk')?.value||'').trim(),paid,balance:bal,meth,
+      status:bal<=0?'paid':paid>0?'partial':'credit',
+      at:new Date().toISOString()
+    };
+    // 1) take the stock. Each product is an atomic transaction that can never go below 0
+    for(const ci of cart){
+      const r=await stockTx(ci.id,-ci.qty,true);
+      if(!r.committed){const e=new Error('STOCK');e.item=ci.name;throw e;}
+      done.push(ci);after[ci.id]=r.snapshot.val();
+    }
+    // 2) invoice number that is unique across ALL devices
+    inv.no=await nextInv();
+    // 3) save the invoice. The id is fixed, so a repeat / double-tap can never create a second copy
+    const tr=await fbDb.ref('invoices/'+inv.id).transaction(c=>c===null?cv(inv):undefined);
+    if(!tr.committed)throw new Error('DUP');
+    done.length=0;   // stock is now permanently tied to a saved invoice
+  }catch(e){
+    for(const ci of done){try{await stockTx(ci.id,ci.qty);}catch(x){console.error(x);}}
+    if(e&&e.message==='STOCK')toast('⛔ Not enough stock for "'+e.item+'". Someone may have just sold it. Nothing was charged.','err');
+    else if(e&&e.message==='DUP')toast('ℹ️ This invoice was already saved, not duplicated.','warn');
+    else werr(e);
+    CHK=false;if(btn){btn.disabled=false;btn.textContent='✅ Complete Sale';}
+    return;
+  }
+  // invoice saved + stock deducted. Bookkeeping below is best-effort and idempotent (fixed ids)
+  try{
+    const upd={};
+    inv.items.forEach(ci=>{const id='mv_'+inv.id+'_'+ci.id;
+      upd['movements/'+id]={id,pid:ci.id,pname:ci.name,type:'sale',qty:ci.qty,prev:(after[ci.id]||0)+ci.qty,next:after[ci.id]||0,note:'Invoice: '+inv.no,uid2:CU.id,uname:CU.name,at:inv.at};});
+    const aid='au_'+inv.id;
+    upd['audit/'+aid]={id:aid,userId:CU.id,userName:CU.name,role:CU.role,action:'INVOICE_CREATED',entity:'invoice',entityId:inv.id,prev:'',next:`${inv.no} — ${fmt(inv.total)}`,at:inv.at};
+    await fbDb.ref().update(upd);
+    if(inv.custId&&inv.balance>0)await fbDb.ref('customers/'+inv.custId+'/credit').transaction(c=>(typeof c==='number'?c:0)+inv.balance);
+  }catch(e){console.error('post-sale bookkeeping',e);}
+  cart=[];CHK=false;toast(`✅ ${inv.no} — Complete!`);CInv=inv;showInvM(inv);
 }
 // ══ INVOICE MODAL ════════════════════════
 function showInvM(inv){
@@ -838,7 +994,7 @@ function prodModal(id=null){
     <div class="g2"><div class="fg"><label>Product Name *</label><input id="pn" value="${p?.name||''}" placeholder="e.g. A4 Paper Ream 80gsm"></div><div class="fg"><label>Category</label><input id="pc2" value="${p?.cat||''}" list="cdl" placeholder="e.g. Paper"><datalist id="cdl">${cats.map(c=>`<option value="${c}">`).join('')}</datalist></div></div>
     <div class="g2"><div class="fg"><label>SKU / Barcode</label><input id="psk" value="${p?.sku||''}" placeholder="Unique code or barcode"></div><div class="fg"><label>Unit</label><select id="pu">${['piece','pair','set','box','dozen','ream','packet','roll','bundle','kg','litre','carton'].map(u=>`<option ${p?.unit===u?'selected':''} value="${u}">${u}</option>`).join('')}</select></div></div>
     <div class="g3"><div class="fg"><label>Cost Price (Rs.)</label><input type="number" id="pcp" value="${p?.cost||''}" placeholder="0.00"></div><div class="fg"><label>Selling Price *</label><input type="number" id="psp" value="${p?.sell||''}" placeholder="0.00"></div><div class="fg"><label>Wholesale Price</label><input type="number" id="pwp" value="${p?.wsp||''}" placeholder="0.00"></div></div>
-    <div class="g2"><div class="fg"><label>Current Stock</label><input type="number" id="pst" value="${p?.stock||0}" min="0"></div><div class="fg"><label>Min Stock (Alert Level)</label><input type="number" id="pms" value="${p?.minStock||5}" min="0"></div></div>
+    <div class="g2"><div class="fg"><label>Current Stock</label><input type="number" id="pst" value="${p?.stock||0}" data-orig="${p?.stock||0}" min="0"></div><div class="fg"><label>Min Stock (Alert Level)</label><input type="number" id="pms" value="${p?.minStock||5}" min="0"></div></div>
     <div class="fg"><label>Stock Type</label><select id="ptp"><option value="local" ${p?.type!=='import'?'selected':''}>🏪 Local Purchase</option><option value="import" ${p?.type==='import'?'selected':''}>🌍 Import</option></select></div>
   </div>
   <div class="mf"><button class="btn bg2" onclick="closeModal()">Cancel</button><button class="btn bp" onclick="saveProd('${id||''}')">${p?'Save Changes':'Add Product'}</button></div></div></div>`);
@@ -849,7 +1005,7 @@ function saveProd(id){
   if(sku&&prods.find(p=>p.sku===sku&&p.id!==id)){toast('⚠️ SKU already exists!','warn');return;}
   const oldP=id?prods.find(p=>p.id===id):null,newSell=parseFloat(document.getElementById('psp').value)||0;
   const data={name,cat:document.getElementById('pc2').value.trim(),sku,unit:document.getElementById('pu').value,cost:parseFloat(document.getElementById('pcp').value)||0,sell:newSell,wsp:parseFloat(document.getElementById('pwp').value)||0,stock:parseInt(document.getElementById('pst').value)||0,minStock:parseInt(document.getElementById('pms').value)||5,type:document.getElementById('ptp').value};
-  if(id){const i=prods.findIndex(p=>p.id===id);if(i>=0)prods[i]={...prods[i],...data};if(oldP&&oldP.sell!==newSell)audit('PRICE_CHANGED','product',id,{sell:oldP.sell},{sell:newSell});audit('PRODUCT_EDITED','product',id,{},data);}
+  if(id){const pe=document.getElementById('pst');if(pe&&String(pe.dataset.orig)===String(pe.value))delete data.stock;const i=prods.findIndex(p=>p.id===id);if(i>=0)prods[i]={...prods[i],...data};if(oldP&&oldP.sell!==newSell)audit('PRICE_CHANGED','product',id,{sell:oldP.sell},{sell:newSell});audit('PRODUCT_EDITED','product',id,{},data);}
   else{prods.push({id:uid(),...data,at:new Date().toISOString()});audit('PRODUCT_ADDED','product','',{},data);}
   db.set(K.p,prods);closeModal();go('products');toast(id?'✅ Product updated!':'✅ Product added!');
 }
@@ -975,16 +1131,26 @@ function rPurItems(){
   document.getElementById('put').value=tot.toFixed(2);calcPB();
 }
 function calcPB(){const t=parseFloat(document.getElementById('put')?.value||0),p=parseFloat(document.getElementById('pup')?.value||0),b=Math.max(0,t-p);const el=document.getElementById('pub');if(el)el.value=b>0?`Balance: Rs. ${b.toFixed(2)}`:'Fully Paid ✅';}
-function savePur(){
+let SAVINGP=false;
+async function savePur(){
+  if(SAVINGP)return;
   if(!purItems.length){toast('⚠️ Add items','warn');return;}
-  const supId=document.getElementById('pus').value,sups=db.get(K.su),sup=sups.find(s=>s.id===supId);
-  const tot=parseFloat(document.getElementById('put').value)||0,paid=parseFloat(document.getElementById('pup').value)||0,bal=Math.max(0,tot-paid);
-  const pur={id:uid(),grnNo:nextGRN(),supId:supId||null,supName:sup?.name||'Direct',items:[...purItems],total:tot,paid,balance:bal,status:bal<=0?'paid':paid>0?'partial':'pending',note:document.getElementById('pun').value.trim(),date:document.getElementById('pud').value,at:new Date().toISOString()};
-  const purs=db.get(K.pu);purs.push(pur);db.set(K.pu,purs);
-  const prods=db.get(K.p);purItems.forEach(item=>{const p=prods.find(x=>x.id===item.pid);if(p){const pv=p.stock||0;p.stock=pv+item.qty;logMov(p.id,p.name,'purchase',item.qty,pv,p.stock,`GRN: ${pur.grnNo}`);}});
-  db.set(K.p,prods);if(sup&&bal>0){sup.balance=(sup.balance||0)+bal;db.set(K.su,sups);}
-  audit('STOCK_IN','purchase',pur.id,'',`GRN ${pur.grnNo}`);
-  closeModal();go('purchases');toast(`✅ ${pur.grnNo} saved — stock updated!`);
+  if(!fbDb||!ONLINE){toast('⚠️ Internet needed to save a purchase','warn');return;}
+  SAVINGP=true;
+  try{
+    const supId=document.getElementById('pus').value,sups=db.get(K.su),sup=sups.find(s=>s.id===supId);
+    const tot=parseFloat(document.getElementById('put').value)||0,paid=parseFloat(document.getElementById('pup').value)||0,bal=Math.max(0,tot-paid);
+    const pur={id:uid(),grnNo:'',supId:supId||null,supName:sup?.name||'Direct',items:[...purItems],total:tot,paid,balance:bal,status:bal<=0?'paid':paid>0?'partial':'pending',note:document.getElementById('pun').value.trim(),date:document.getElementById('pud').value,at:new Date().toISOString()};
+    pur.grnNo=await nextGRN();
+    const tr=await fbDb.ref('purchases/'+pur.id).transaction(c=>c===null?cv(pur):undefined);
+    if(!tr.committed)throw new Error('DUP');
+    const prods=db.get(K.p);purItems.forEach(item=>{const p=prods.find(x=>x.id===item.pid);if(p){const pv=p.stock||0;p.stock=pv+item.qty;logMov(p.id,p.name,'purchase',item.qty,pv,p.stock,`GRN: ${pur.grnNo}`);}});
+    db.set(K.p,prods);
+    if(sup&&bal>0)await fbDb.ref('suppliers/'+sup.id+'/balance').transaction(b=>(typeof b==='number'?b:0)+bal);
+    audit('STOCK_IN','purchase',pur.id,'',`GRN ${pur.grnNo}`);
+    closeModal();go('purchases');toast(`✅ ${pur.grnNo} saved. Stock updated!`);
+  }catch(e){if(e&&e.message==='DUP')toast('ℹ️ Purchase already saved','warn');else werr(e);}
+  finally{SAVINGP=false;}
 }
 // ══ SUPPLIERS ═══════════════════════════
 function pageSuppliers(){const sups=db.get(K.su);return`<div class="ph"><div class="pht">Suppliers <span style="font-size:12px;font-weight:400;color:var(--mu);">(${sups.length})</span></div><button class="btn bp" onclick="supModal()">+ Add Supplier</button></div>
@@ -1040,16 +1206,25 @@ modal(`<div class="ov"><div class="md mds"><div class="mh"><h3>⚠️ Void Invoi
   <div class="fg"><label>Void Reason *</label><input id="vr2" placeholder="Enter reason for voiding..." autofocus></div>
 </div>
 <div class="mf"><button class="btn bg2" onclick="closeModal()">Cancel</button><button class="btn bd2" onclick="confVoid('${id}')">⚠️ Confirm Void</button></div></div></div>`);}
-function confVoid(id){
+let VOIDING=false;
+async function confVoid(id){
+  if(VOIDING)return;
   const reason=document.getElementById('vr2').value.trim();if(!reason){toast('⚠️ Reason required','warn');return;}
-  const invs=db.get(K.inv),inv=invs.find(i=>i.id===id);if(!inv)return;
-  const prev={...inv};inv.status='void';inv.voidReason=reason;inv.voidBy=CU.name;inv.voidAt=new Date().toISOString();
-  const prods=db.get(K.p);
-  inv.items.forEach(item=>{const p=prods.find(x=>x.id===item.id);if(p){const pv=p.stock||0;p.stock=pv+item.qty;logMov(p.id,p.name,'adjustment',item.qty,pv,p.stock,`Void: ${inv.no}`);}});
-  db.set(K.p,prods);db.set(K.inv,invs);
-  if(inv.custId&&inv.balance>0){const cu=db.get(K.cu),c=cu.find(x=>x.id===inv.custId);if(c){c.credit=Math.max(0,(c.credit||0)-inv.balance);db.set(K.cu,cu);}}
-  audit('INVOICE_VOIDED','invoice',id,prev,{status:'void',reason});
-  closeModal();go('invoices');toast(`✅ ${inv.no} voided`);
+  if(!fbDb||!ONLINE){toast('⚠️ Internet needed to void an invoice','warn');return;}
+  const inv=db.get(K.inv).find(i=>i.id===id);if(!inv)return;
+  VOIDING=true;
+  try{
+    // only ONE device can void an invoice; this transaction is the lock that stops a double stock restore
+    const tr=await fbDb.ref('invoices/'+id+'/status').transaction(st=>st==='void'?undefined:'void');
+    if(!tr.committed){toast('ℹ️ Invoice is already void','warn');closeModal();go('invoices');return;}
+    await fbDb.ref('invoices/'+id).update({voidReason:reason,voidBy:CU.name,voidAt:new Date().toISOString()});
+    const prods=db.get(K.p);
+    inv.items.forEach(item=>{const p=prods.find(x=>x.id===item.id);if(p){const pv=p.stock||0;p.stock=pv+item.qty;logMov(p.id,p.name,'adjustment',item.qty,pv,p.stock,`Void: ${inv.no}`);}});
+    db.set(K.p,prods);
+    if(inv.custId&&inv.balance>0)await fbDb.ref('customers/'+inv.custId+'/credit').transaction(c=>Math.max(0,(typeof c==='number'?c:0)-inv.balance));
+    audit('INVOICE_VOIDED','invoice',id,{status:inv.status},{status:'void',reason});
+    closeModal();go('invoices');toast(`✅ ${inv.no} voided`);
+  }catch(e){werr(e);}finally{VOIDING=false;}
 }
 // ══ CUSTOMERS ═══════════════════════════
 function pageCustomers(){const cu=db.get(K.cu);return`<div class="ph"><div class="pht">Customers <span style="font-size:12px;font-weight:400;color:var(--mu);">(${cu.length})</span></div><button class="btn bp" onclick="custModal()">+ Add Customer</button></div>
@@ -1218,30 +1393,43 @@ function rVAT(){
 function pageUsers(){const users=db.get(K.us);
 return`<div class="ph"><div class="pht">User Management <span style="font-size:12px;font-weight:400;color:var(--mu);">(${users.length})</span></div>
 <button class="btn bp" onclick="userModal()">+ Add User</button></div>
-<div class="tw"><table><thead><tr><th>Name</th><th>Role</th><th>Status</th><th>Created</th><th>Actions</th></tr></thead>
-<tbody>${users.length===0?`<tr><td colspan="5"><div class="em"><div class="ei">👤</div><p>No users</p></div></td></tr>`:
-users.map(u=>`<tr><td><strong>${u.name}</strong></td><td><span class="bx ${u.role==='admin'?'xr':u.role==='manager'?'xg':'xb'}">${u.role}</span></td><td><span class="bx ${u.active?'xg':'xgr'}">${u.active?'Active':'Inactive'}</span></td><td style="font-size:11px;color:var(--mu);">${fd(u.at)}</td><td style="display:flex;gap:4px;"><button class="btn bg2 bsm" onclick="userModal('${u.id}')">Edit</button>${u.id!==CU?.id?`<button class="btn bdg bsm" onclick="delUser('${u.id}')">Del</button>`:''}</td></tr>`).join('')}
+<div class="tw"><table><thead><tr><th>Name</th><th>Email</th><th>Role</th><th>Status</th><th>Created</th><th>Actions</th></tr></thead>
+<tbody>${users.length===0?`<tr><td colspan="6"><div class="em"><div class="ei">👤</div><p>No users</p></div></td></tr>`:
+users.map(u=>`<tr><td><strong>${u.name}</strong></td><td style="font-size:11px;">${u.email||'—'}</td><td><span class="bx ${u.role==='admin'?'xr':u.role==='manager'?'xg':'xb'}">${u.role}</span></td><td><span class="bx ${u.active?'xg':'xgr'}">${u.active?'Active':'Disabled'}</span></td><td style="font-size:11px;color:var(--mu);">${fd(u.at)}</td><td style="display:flex;gap:4px;flex-wrap:wrap;"><button class="btn bg2 bsm" onclick="userModal('${u.id}')">Edit</button><button class="btn bg2 bsm" onclick="resetUserPw('${u.id}')">🔑 Reset</button>${u.id!==CU?.id?`<button class="btn bdg bsm" onclick="toggleUser('${u.id}')">${u.active?'Disable':'Enable'}</button>`:''}</td></tr>`).join('')}
 </tbody></table></div>`;}
-function userModal(id=null){const users=db.get(K.us),u=id?users.find(x=>x.id===id):null;
+function userModal(id=null){const users=db.get(K.us),u=id?users.find(x=>x.id===id):null,self=u&&u.id===CU?.id;
 modal(`<div class="ov"><div class="md mds"><div class="mh"><h3>${u?'Edit User':'Add User'}</h3><button class="mc" onclick="closeModal()">×</button></div>
 <div class="mb2">
   <div class="fg"><label>Full Name *</label><input id="unn" value="${u?.name||''}" placeholder="Full name"></div>
-  <div class="fg"><label>Role *</label><select id="urn"><option value="cashier" ${u?.role==='cashier'?'selected':''}>💳 Cashier — Sales only</option><option value="manager" ${u?.role==='manager'?'selected':''}>📋 Manager — Sales + Inventory + Reports</option><option value="admin" ${u?.role==='admin'?'selected':''}>👑 Admin — Full Access</option></select></div>
-  <div class="fg"><label>PIN (4-6 digits) ${u?'— blank to keep current':''}</label><input type="password" id="upn" placeholder="••••" maxlength="6"></div>
-  ${u?`<div class="fg"><label>Status</label><select id="ust"><option value="true" ${u.active?'selected':''}>Active</option><option value="false" ${!u.active?'selected':''}>Inactive</option></select></div>`:''}
+  ${u?`<div class="fg"><label>Email</label><input value="${u.email||''}" disabled></div>`:`<div class="fg"><label>Email (login) *</label><input id="uem" type="email" placeholder="staff@example.com"></div>`}
+  <div class="fg"><label>Role *</label><select id="urn" ${self?'disabled':''}><option value="cashier" ${u?.role==='cashier'?'selected':''}>💳 Cashier — Sales only</option><option value="manager" ${u?.role==='manager'?'selected':''}>📋 Manager — Sales + Inventory + Reports</option><option value="admin" ${u?.role==='admin'?'selected':''}>👑 Admin — Full Access</option></select></div>
+  ${u?'':`<div class="fg"><label>Temporary password (min 6) *</label><input type="password" id="upw" placeholder="Share it with them privately"></div>`}
 </div>
 <div class="mf"><button class="btn bg2" onclick="closeModal()">Cancel</button><button class="btn bp" onclick="saveUser('${id||''}')">${u?'Save Changes':'Add User'}</button></div></div></div>`);}
-function saveUser(id){
+async function saveUser(id){
   const name=document.getElementById('unn').value.trim();if(!name){toast('⚠️ Name required!','warn');return;}
-  const pin=document.getElementById('upn').value.trim();
-  if(!id&&(!pin||pin.length<4)){toast('⚠️ PIN min 4 digits!','warn');return;}
-  if(pin&&pin.length<4){toast('⚠️ PIN min 4 digits!','warn');return;}
-  const users=db.get(K.us),role=document.getElementById('urn').value;
-  if(id){const i=users.findIndex(u=>u.id===id);if(i>=0){users[i].name=name;users[i].role=role;users[i].active=document.getElementById('ust').value==='true';if(pin)users[i].pin=pin;}audit('USER_EDITED','user',id,'',{name,role});}
-  else{users.push({id:uid(),name,role,pin,active:true,at:new Date().toISOString()});audit('USER_ADDED','user','','',{name,role});}
-  db.set(K.us,users);closeModal();go('users');toast(id?'✅ User updated!':'✅ User added!');
+  try{
+    if(id){
+      const users=db.get(K.us),i=users.findIndex(u=>u.id===id);if(i<0)return;
+      const role=id===CU.id?users[i].role:document.getElementById('urn').value;
+      users[i].name=name;users[i].role=role;await db.set(K.us,users);audit('USER_EDITED','user',id,'',{name,role});
+    }else{
+      const email=document.getElementById('uem').value.trim(),pw=document.getElementById('upw').value,role=document.getElementById('urn').value;
+      if(!email){toast('⚠️ Email required','warn');return;}if(!pw||pw.length<6){toast('⚠️ Password min 6 characters','warn');return;}
+      const nid=await createAuthUser(email,pw);
+      await fbDb.ref('users/'+nid).set({id:nid,name,email,role,active:true,at:new Date().toISOString()});
+      audit('USER_ADDED','user',nid,'',{name,email,role});
+    }
+    closeModal();go('users');toast(id?'✅ User updated!':'✅ User added!');
+  }catch(e){toast('❌ '+authMsg(e),'err');}
 }
-function delUser(id){if(id===CU?.id){toast('⚠️ Cannot delete your own account!','warn');return;}if(!confirm('Delete this user?'))return;db.set(K.us,db.get(K.us).filter(u=>u.id!==id));audit('USER_DELETED','user',id,'','');go('users');toast('🗑️ User deleted');}
+async function toggleUser(id){
+  if(id===CU?.id){toast('⚠️ You cannot disable your own account','warn');return;}
+  const users=db.get(K.us),u=users.find(x=>x.id===id);if(!u)return;
+  if(!confirm((u.active?'Disable ':'Enable ')+u.name+'?'))return;
+  u.active=!u.active;await db.set(K.us,users);audit('USER_EDITED','user',id,{active:!u.active},{active:u.active});go('users');
+}
+async function resetUserPw(id){const u=db.get(K.us).find(x=>x.id===id);if(!u||!u.email)return;try{await fbAuth.sendPasswordResetEmail(u.email);toast('📧 Reset link sent to '+u.email);}catch(e){toast('❌ '+authMsg(e),'err');}}
 // ══ AUDIT LOG ════════════════════════════
 function pageAudit(){const logs=db.get(K.au);
 const ac={LOGIN:'xg',LOGOUT:'xgr',INVOICE_CREATED:'xb',INVOICE_VOIDED:'xr',PRODUCT_ADDED:'xg',PRODUCT_EDITED:'xa',PRICE_CHANGED:'xp',STOCK_ADJUSTED:'xb',STOCK_IN:'xg',STOCK_OUT:'xa',USER_ADDED:'xg',USER_EDITED:'xa',USER_DELETED:'xr'};
@@ -1287,18 +1475,17 @@ return`<div class="ph"><div class="pht">Settings</div></div>
     </div>
   </div>
   <div style="display:flex;flex-direction:column;gap:12px;">
-    <div class="card"><div class="ct">🔥 Firebase Sync (Multi-device)</div>
-      <div class="fg"><label>Firebase Database URL</label><input id="fbu" value="${FB_URL}" placeholder="https://your-project-default-rtdb.firebaseio.com"></div>
-      <p style="font-size:11px;color:var(--mu);margin-bottom:10px;">Syncs across all devices every 5 min. Last sync: <strong>${localStorage.getItem(K.ls)||'Never'}</strong></p>
-      <div style="display:flex;gap:7px;"><button class="btn bp" onclick="saveFB()">💾 Save</button><button class="btn bg2" onclick="testFB()">🔄 Test Connection</button></div>
+    <div class="card"><div class="ct">🔐 Account & Connection</div>
+      <div style="font-size:12px;color:var(--mu);line-height:1.8;">Signed in as <strong>${CU.email}</strong> (${CU.role})<br>Database: <strong>${ONLINE?'Online ✅':'Offline ⚠️'}</strong><br>All data is stored securely in Firebase and shared live between all devices.</div>
+      <div style="margin-top:10px;display:flex;gap:7px;flex-wrap:wrap;"><button class="btn bg2" onclick="manualSync()">🔄 Reconnect</button><button class="btn bg2" onclick="changeMyPw()">🔑 Change my password</button></div>
     </div>
-    <div class="card"><div class="ct">💾 Data Backup</div>
-      <div class="al al-w" style="margin-bottom:11px;">⚠️ Export backup regularly. Firebase provides cloud backup — local JSON backup adds extra security.</div>
-      <div style="display:flex;gap:7px;flex-wrap:wrap;">
-        <button class="btn bg2" onclick="exportData()">📤 Export JSON Backup</button>
-        <button class="btn bg2" onclick="document.getElementById('impf').click()">📥 Import JSON</button>
-        <input type="file" id="impf" accept=".json" style="display:none;" onchange="importData(event)">
-      </div>
+    <div class="card"><div class="ct">💾 Backup (Admin only)</div>
+      <div class="al al-w" style="margin-bottom:11px;">⚠️ Download a backup regularly and keep the file somewhere safe (Google Drive / email to yourself).</div>
+      <button class="btn bg2" onclick="exportData()">📤 Download Full Backup (JSON)</button>
+    </div>
+    <div class="card"><div class="ct">📥 Import old data (one-time)</div>
+      <div style="font-size:12px;color:var(--mu);margin-bottom:10px;">Copies products, customers, invoices etc. from your previous version (this device + old cloud data) into the new secure database. Nothing is overwritten. Safe to run again.</div>
+      <button class="btn bp" onclick="migrateLegacy()">📥 Import old data</button>
     </div>
     <div class="card"><div class="ct">🌙 Appearance</div>
       <div style="display:flex;align-items:center;justify-content:space-between;">
@@ -1309,7 +1496,7 @@ return`<div class="ph"><div class="pht">Settings</div></div>
     <div class="card"><div class="ct">🔐 Security & Roles</div>
       <div class="al al-g" style="margin-bottom:11px;">✅ Role-based access active. Session auto-expires after 30 min inactivity.</div>
       <div style="font-size:12px;color:var(--mu);margin-bottom:11px;"><strong>Admin:</strong> Full access · <strong>Manager:</strong> Sales + Inventory + Reports · <strong>Cashier:</strong> Sales + View Products</div>
-      <button class="btn bg2" onclick="go('users')">👤 Manage Users & PINs</button>
+      <button class="btn bg2" onclick="go('users')">👤 Manage Users & Logins</button>
     </div>
   </div>
 </div>`;}
@@ -1317,10 +1504,63 @@ function upLogo(e){const f=e.target.files[0];if(!f)return;if(f.size>200*1024){to
 function rmLogo(){const co=getCo();co.logo='';db.so(K.co,co);go('settings');toast('🗑️ Logo removed');}
 function saveCo(){const co=getCo();co.name=document.getElementById('con').value.trim()||co.name;co.type=document.getElementById('cot').value.trim();co.address=document.getElementById('coa').value.trim();co.phone=document.getElementById('cop').value.trim();co.email=document.getElementById('coe').value.trim();co.tin=document.getElementById('coti').value.trim();co.vatReg=document.getElementById('covr').value.trim();co.printSize=document.getElementById('cops').value;db.so(K.co,co);const el=document.getElementById('co-disp');if(el)el.textContent=co.name;toast('✅ Company info saved!');}
 function saveVAT(){const en=document.getElementById('ven').checked,rate=parseFloat(document.getElementById('vrate').value)||18;db.so(K.vt,{enabled:en,rate});toast(`✅ VAT ${en?`enabled at ${rate}%`:'disabled'}!`);}
-function saveFB(){const url=document.getElementById('fbu').value.trim();FB_URL=url;localStorage.setItem('sna_fb_url',url);if(url){setSS('ing');syncFB().then(ok=>{if(ok)toast('✅ Firebase connected!');else toast('❌ Check URL & rules','err');});}else{setSS('off');toast('Firebase sync disabled');}}
-async function testFB(){if(!FB_URL){toast('⚠️ Enter URL first','warn');return;}const ok=await syncFB();if(ok)toast('✅ Connected & synced!');else toast('❌ Connection failed','err');}
-function exportData(){const data={};Object.values(K).forEach(k=>{const v=localStorage.getItem(k);if(v)data[k]=JSON.parse(v);});const blob=new Blob([JSON.stringify(data,null,2)],{type:'application/json'});const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=`${APP.id}-pos-backup-${new Date().toISOString().split('T')[0]}.json`;a.click();toast('📤 Backup exported!');audit('BACKUP','system','','','Backup exported');}
-function importData(e){const f=e.target.files[0];if(!f)return;const r=new FileReader();r.onload=ev=>{try{const d=JSON.parse(ev.target.result);Object.entries(d).forEach(([k,v])=>localStorage.setItem(k,JSON.stringify(v)));toast('✅ Data imported!');go(cur);}catch{toast('❌ Invalid file!','err');}};r.readAsText(f);}
+function changeMyPw(){fbAuth.sendPasswordResetEmail(CU.email).then(()=>toast('📧 Password reset link sent to '+CU.email)).catch(e=>toast('❌ '+authMsg(e),'err'));}
+async function exportData(){
+  if(CU?.role!=='admin'){toast('⛔ Admin only','err');return;}
+  toast('⏳ Preparing backup…');
+  try{
+    const paths=['products','stock','customers','suppliers','invoices','purchases','expenses','stockEntries','movements','audit','users','settings','counters'];
+    const data={};for(const p of paths){data[p]=(await fbDb.ref(p).once('value')).val()||{};}
+    const out={app:APP.id,version:2,exportedAt:new Date().toISOString(),exportedBy:CU.email,data};
+    const blob=new Blob([JSON.stringify(out,null,2)],{type:'application/json'});
+    const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=`${APP.id}-pos-backup-${new Date().toISOString().replace(/[:.]/g,'-')}.json`;document.body.appendChild(a);a.click();a.remove();
+    audit('BACKUP','system','','','Backup exported');toast('📤 Backup downloaded');
+  }catch(e){werr(e);}
+}
+// one-time, idempotent: copies OLD data (this device's old localStorage + old cloud copy) into the new structure.
+// existing records are never overwritten. Old PIN users are NOT imported.
+const LEGACY={sna_p:'products',sna_s:'stockEntries',sna_i:'invoices',sna_c:'customers',sna_su:'suppliers',sna_pu:'purchases',sna_ex:'expenses',sna_mv:'movements',sna_au:'audit'};
+async function migrateLegacy(){
+  if(CU?.role!=='admin'){toast('⛔ Admin only','err');return;}
+  if(!confirm('Import your OLD data into the new secure database?\nExisting records are never overwritten. Safe to run again.'))return;
+  toast('⏳ Importing…');
+  try{
+    let remote={};
+    try{remote=(await fbDb.ref(APP.fb).once('value')).val()||{};}catch(e){console.warn('old cloud copy not readable',e);}
+    const arr=v=>!v?[]:Array.isArray(v)?v.filter(Boolean):Object.values(v).filter(Boolean);
+    const local=k=>{try{return arr(JSON.parse(localStorage.getItem(k)));}catch{return[];}};
+    const numEnd=x=>{const m=String(x||'').match(/(\d+)$/);return m?parseInt(m[1],10):0;};
+    const report=[];let maxInv=0,maxGrn=0;
+    for(const [lk,path] of Object.entries(LEGACY)){
+      const merged={};
+      local(lk).forEach(r=>{if(r&&r.id)merged[r.id]=r;});
+      arr(remote[lk]).forEach(r=>{if(r&&r.id)merged[r.id]=r;});
+      const ids=Object.keys(merged);if(!ids.length)continue;
+      if(path==='invoices')ids.forEach(i=>{maxInv=Math.max(maxInv,numEnd(merged[i].no));});
+      if(path==='purchases')ids.forEach(i=>{maxGrn=Math.max(maxGrn,numEnd(merged[i].grnNo));});
+      const have=(await fbDb.ref(path).once('value')).val()||{};
+      const upd={};let n=0,sk=0;
+      ids.forEach(id=>{if(have[id]){sk++;return;}const r=cv(merged[id]);
+        if(path==='products'){upd['stock/'+id]=typeof r.stock==='number'&&r.stock>=0?r.stock:0;delete r.stock;}
+        upd[path+'/'+id]=r;n++;});
+      const keys=Object.keys(upd);
+      for(let i=0;i<keys.length;i+=200){const part={};keys.slice(i,i+200).forEach(x=>{part[x]=upd[x];});await fbDb.ref().update(part);}
+      report.push(`${path}: +${n}${sk?`  (already there: ${sk})`:''}`);
+    }
+    maxInv=Math.max(maxInv,parseInt(localStorage.getItem('sna_in')||'0')||0,parseInt(remote.sna_in)||0);
+    maxGrn=Math.max(maxGrn,parseInt(localStorage.getItem('sna_gn')||'0')||0,parseInt(remote.sna_gn)||0);
+    if(maxInv)await fbDb.ref('counters/invoice').transaction(c=>Math.max(typeof c==='number'?c:0,maxInv));
+    if(maxGrn)await fbDb.ref('counters/grn').transaction(c=>Math.max(typeof c==='number'?c:0,maxGrn));
+    for(const [lk,sk] of [['sna_co','company'],['sna_vt','vat'],['sna_cfg','cfg']]){
+      const curv=(await fbDb.ref('settings/'+sk).once('value')).val();if(curv)continue;
+      let v=remote[lk];if(!v){try{v=JSON.parse(localStorage.getItem(lk));}catch{}}
+      if(v&&typeof v==='object'&&!Array.isArray(v)){await fbDb.ref('settings/'+sk).set(cv(v));report.push('settings/'+sk+': imported');}
+    }
+    audit('MIGRATION','system','','',report.join('; ')||'nothing to import');
+    alert('Import finished.\n\n'+(report.join('\n')||'Nothing new to import.'));
+    go('settings');
+  }catch(e){werr(e);alert('Import failed: '+((e&&e.message)||e));}
+}
 // ══ REGISTRY ════════════════════════════
 const PAGES={dashboard:pageDashboard,pos:pagePOS,products:pageProducts,stock:pageStock,movements:pageMovements,purchases:pagePurchases,suppliers:pageSuppliers,invoices:pageInvoices,customers:pageCustomers,expenses:pageExpenses,reports:pageReports,vat:pageVAT,users:pageUsers,audit:pageAudit,settings:pageSettings};
 const AFTER={
@@ -1338,7 +1578,7 @@ const AFTER={
   vat:()=>{rVAT();}
 };
 // ══ BOOT ════════════════════════════════
-initUsers();renderLogin();
+fbBoot();
 const dkb=document.getElementById('dkbtn');if(dkb)dkb.textContent=document.documentElement.getAttribute('data-theme')==='dark'?'☀️':'🌙';
 </script>
 </body>
