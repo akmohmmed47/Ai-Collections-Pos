@@ -223,8 +223,9 @@ tbody tr:hover td{background:var(--s2);}
   <div class="lh"><div class="ll">🏪</div><div class="lt" id="lt">POS</div><div class="ls2" id="ls2"></div></div>
   <form class="lf" id="lform" onsubmit="doLogin(event);return false;">
     <div id="lsetup" style="display:none;"><label>Your Name</label><input id="lname" autocomplete="name" placeholder="Full name"></div>
-    <label>Email</label><input id="lemail" type="email" autocomplete="username" placeholder="you@example.com" required>
-    <label>Password</label><input id="lpass" type="password" autocomplete="current-password" placeholder="••••••••" required minlength="6">
+    <label>Email</label><input id="lemail" type="email" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" inputmode="email" placeholder="you@example.com" required>
+    <label>Password</label><input id="lpass" type="password" autocomplete="current-password" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="••••••••" required minlength="6">
+    <button type="button" class="lk" id="lshow" style="margin:-6px 0 10px;text-align:right;" onclick="togglePw()">👁 Show password</button>
     <button class="lb" id="lbtn" type="submit">Login →</button>
     <div class="lerr" id="lerr"></div>
     <button type="button" class="lk" onclick="forgotPw()">Forgot password?</button>
@@ -289,11 +290,13 @@ tbody tr:hover td{background:var(--s2);}
 const APP={id:'aic',name:'AI Collections',type:'',tagline:'Point of Sale',inv:'AIC-INV',fb:'aicollections',pinHint:false};
 // Firebase web config: PUBLIC identifiers, NOT secrets. Real protection = Firebase Auth + database.rules.json
 const FIREBASE_CONFIG={
-  apiKey:"PASTE_API_KEY",
-  authDomain:"PASTE_PROJECT_ID.firebaseapp.com",
-  databaseURL:"https://PASTE_PROJECT_ID-default-rtdb.firebaseio.com",
-  projectId:"PASTE_PROJECT_ID",
-  appId:"PASTE_APP_ID"
+  apiKey:"AIzaSyAlEg4CFAJYtG9fwYHuB2IpZXVs1aDxdUg",
+  authDomain:"ai-collections-pos.firebaseapp.com",
+  databaseURL:"https://ai-collections-pos-default-rtdb.firebaseio.com",
+  projectId:"ai-collections-pos",
+  storageBucket:"ai-collections-pos.firebasestorage.app",
+  messagingSenderId:"528605561043",
+  appId:"1:528605561043:web:01bcd03e57ee870f9d5426"
 };
 let fbApp=null,fbAuth=null,fbDb=null,READY=false,ONLINE=false;
 // ══ KEYS ══════════════════════════════════
@@ -400,10 +403,11 @@ setInterval(tick,1000);tick();
 function toggleDark(){const dk=document.documentElement.getAttribute('data-theme')==='dark';const th=dk?'light':'dark';document.documentElement.setAttribute('data-theme',th);localStorage.setItem('sna_th',th);const b=document.getElementById('dkbtn');if(b)b.textContent=dk?'🌙':'☀️';}
 (function(){const th=localStorage.getItem('sna_th')||'light';document.documentElement.setAttribute('data-theme',th);})();
 // ══ AUTH / SESSION ════════════════════════
+const SESSION_MIN=240;   // auto-logout after this many idle minutes (change if you want shorter/longer)
 let CU=null,LA=Date.now(),SETUP_MODE=false,SETUP=false,LOGIN_EXPLICIT=false;
 document.addEventListener('click',()=>LA=Date.now());
 document.addEventListener('keydown',()=>LA=Date.now());
-setInterval(()=>{if(CU&&Date.now()-LA>30*60*1000){Promise.resolve(audit('LOGOUT','session','','Session timeout','')).finally(()=>fbAuth.signOut());toast('⏰ Session expired','warn');}},60000);
+setInterval(()=>{if(CU&&Date.now()-LA>SESSION_MIN*60*1000){Promise.resolve(audit('LOGOUT','session','','Session timeout','')).finally(()=>fbAuth.signOut());toast('⏰ Session expired','warn');}},60000);
 const PERMS={
   admin:['dashboard','pos','products','stock','movements','purchases','suppliers','invoices','customers','expenses','reports','vat','users','audit','settings'],
   manager:['dashboard','pos','products','stock','movements','purchases','suppliers','invoices','customers','expenses','reports','vat'],
@@ -413,7 +417,7 @@ const loginMsg=m=>{const e=document.getElementById('lerr');if(e)e.textContent=m|
 const lockLogin=on=>{const b=document.getElementById('lbtn');if(b)b.disabled=!!on;};
 function authMsg(e){const c=(e&&e.code)||'';
   if(c==='app/setup-closed')return 'Setup is already done (or the Database Rules are not published yet). Please use Login.';
-  if(/invalid-credential|wrong-password|user-not-found|invalid-login/.test(c))return 'Wrong email or password.';
+  if(/invalid-credential|wrong-password|user-not-found|invalid-login/.test(c))return 'Wrong email or password. Check spelling / Caps Lock, or tap Forgot password.';
   if(c==='auth/too-many-requests')return 'Too many attempts. Wait a few minutes and try again.';
   if(c==='auth/email-already-in-use')return 'That email already has an account.';
   if(c==='auth/weak-password')return 'Password must be at least 6 characters.';
@@ -422,14 +426,16 @@ function authMsg(e){const c=(e&&e.code)||'';
   if(c==='auth/operation-not-allowed')return 'Enable Email/Password sign-in in Firebase Authentication.';
   return(e&&e.message)||'Login failed.';}
 function brandLogin(){const co=getCo();document.title=(co.name||APP.name)+' — POS';const lt=document.getElementById('lt'),l2=document.getElementById('ls2');if(lt)lt.textContent=co.name||APP.name;if(l2)l2.textContent=co.type||APP.tagline;}
-function showLogin(){document.getElementById('ls').style.display='flex';document.getElementById('app').style.display='none';brandLogin();const p=document.getElementById('lpass');if(p)p.value='';}
+function togglePw(){const p=document.getElementById('lpass'),b=document.getElementById('lshow');const show=p.type==='password';p.type=show?'text':'password';b.textContent=show?'🙈 Hide password':'👁 Show password';}
+function prefillLogin(){const e=document.getElementById('lemail');if(e&&!e.value)e.value=localStorage.getItem('aic_last_email')||'';const sw=document.getElementById('lsw');if(sw&&localStorage.getItem('aic_setup_done'))sw.style.display='none';}
+function showLogin(){document.getElementById('ls').style.display='flex';document.getElementById('app').style.display='none';brandLogin();const p=document.getElementById('lpass');if(p){p.value='';p.type='password';}prefillLogin();}
 function toggleSetup(){SETUP_MODE=!SETUP_MODE;
   document.getElementById('lsetup').style.display=SETUP_MODE?'block':'none';
   document.getElementById('lbtn').textContent=SETUP_MODE?'Create Admin account →':'Login →';
   document.getElementById('lsw').textContent=SETUP_MODE?'← Back to login':'First-time setup (create the Admin account)';
   document.getElementById('lpass').autocomplete=SETUP_MODE?'new-password':'current-password';loginMsg('');}
 function fbBoot(){
-  brandLogin();
+  brandLogin();prefillLogin();
   if(typeof firebase==='undefined'){loginMsg('Firebase could not load. Check your internet and refresh.');lockLogin(true);return;}
   if(/PASTE/.test(FIREBASE_CONFIG.apiKey)){loginMsg('Firebase config is missing. Paste your project config into the file (see DEPLOY guide).');lockLogin(true);return;}
   fbApp=firebase.initializeApp(FIREBASE_CONFIG);fbAuth=fbApp.auth();fbDb=fbApp.database();
@@ -450,6 +456,7 @@ async function onAuth(user){
 }
 async function startSession(user,prof){
   CU={id:user.uid,name:prof.name||user.email,role:prof.role,email:user.email};
+  localStorage.setItem('aic_last_email',user.email);localStorage.setItem('aic_setup_done','1');
   LA=Date.now();READY=false;
   document.getElementById('ls').style.display='none';document.getElementById('app').style.display='flex';
   applyRole();
@@ -463,7 +470,7 @@ function clearCache(){Object.keys(localStorage).filter(k=>k.startsWith('c2_')).f
 function stopSession(){detach();CU=null;READY=false;clearCache();const m=document.getElementById('modal-root');if(m)m.innerHTML='';cart=[];}
 async function doLogin(e){
   if(e)e.preventDefault();if(!fbAuth)return;
-  const email=document.getElementById('lemail').value.trim(),pw=document.getElementById('lpass').value;
+  const email=document.getElementById('lemail').value.trim().toLowerCase(),pw=document.getElementById('lpass').value;
   const name=(document.getElementById('lname').value||'').trim();
   loginMsg('');lockLogin(true);
   try{
@@ -1494,7 +1501,7 @@ return`<div class="ph"><div class="pht">Settings</div></div>
       </div>
     </div>
     <div class="card"><div class="ct">🔐 Security & Roles</div>
-      <div class="al al-g" style="margin-bottom:11px;">✅ Role-based access active. Session auto-expires after 30 min inactivity.</div>
+      <div class="al al-g" style="margin-bottom:11px;">✅ Role-based access active. Session auto-expires after ${SESSION_MIN/60} hours of inactivity.</div>
       <div style="font-size:12px;color:var(--mu);margin-bottom:11px;"><strong>Admin:</strong> Full access · <strong>Manager:</strong> Sales + Inventory + Reports · <strong>Cashier:</strong> Sales + View Products</div>
       <button class="btn bg2" onclick="go('users')">👤 Manage Users & Logins</button>
     </div>
@@ -1509,8 +1516,9 @@ async function exportData(){
   if(CU?.role!=='admin'){toast('⛔ Admin only','err');return;}
   toast('⏳ Preparing backup…');
   try{
-    const paths=['products','stock','customers','suppliers','invoices','purchases','expenses','stockEntries','movements','audit','users','settings','counters'];
+    const paths=['products','stock','customers','suppliers','invoices','purchases','expenses','stockEntries','movements','audit','users','settings'];
     const data={};for(const p of paths){data[p]=(await fbDb.ref(p).once('value')).val()||{};}
+    data.counters={};for(const c of ['invoice','grn']){const v=(await fbDb.ref('counters/'+c).once('value')).val();if(v!==null)data.counters[c]=v;}
     const out={app:APP.id,version:2,exportedAt:new Date().toISOString(),exportedBy:CU.email,data};
     const blob=new Blob([JSON.stringify(out,null,2)],{type:'application/json'});
     const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=`${APP.id}-pos-backup-${new Date().toISOString().replace(/[:.]/g,'-')}.json`;document.body.appendChild(a);a.click();a.remove();
@@ -1580,30 +1588,6 @@ const AFTER={
 // ══ BOOT ════════════════════════════════
 fbBoot();
 const dkb=document.getElementById('dkbtn');if(dkb)dkb.textContent=document.documentElement.getAttribute('data-theme')==='dark'?'☀️':'🌙';
-<script type="module">
-  // Import the functions you need from the SDKs you need
-  import { initializeApp } from "https://www.gstatic.com/firebasejs/13.5.1/firebase-app.js";
-  import { getAnalytics } from "https://www.gstatic.com/firebasejs/13.5.1/firebase-analytics.js";
-  // TODO: Add SDKs for Firebase products that you want to use
-  // https://firebase.google.com/docs/web/setup#available-libraries
-
-  // Your web app's Firebase configuration
-  // For Firebase JS SDK v7.20.0 and later, measurementId is optional
-  const firebaseConfig = {
-    apiKey: "AIzaSyAlEg4CFAJYtG9fwYHuB2IpZXVs1aDxdUg",
-    authDomain: "ai-collections-pos.firebaseapp.com",
-    databaseURL: "https://ai-collections-pos-default-rtdb.firebaseio.com",
-    projectId: "ai-collections-pos",
-    storageBucket: "ai-collections-pos.firebasestorage.app",
-    messagingSenderId: "528605561043",
-    appId: "1:528605561043:web:01bcd03e57ee870f9d5426",
-    measurementId: "G-C51XY095YG"
-  };
-
-  // Initialize Firebase
-  const app = initializeApp(firebaseConfig);
-  const analytics = getAnalytics(app);
 </script>
-  
 </body>
 </html>
