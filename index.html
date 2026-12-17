@@ -416,7 +416,9 @@ const PERMS={
 const loginMsg=m=>{const e=document.getElementById('lerr');if(e)e.textContent=m||'';};
 const lockLogin=on=>{const b=document.getElementById('lbtn');if(b)b.disabled=!!on;};
 function authMsg(e){const c=(e&&e.code)||'';
-  if(c==='app/setup-closed')return 'Setup is already done (or the Database Rules are not published yet). Please use Login.';
+  if(c==='app/setup-closed')return 'Setup was refused: either an Admin already exists (use Login), or the Database Rules are not published yet (Firebase → Realtime Database → Rules → Publish).';
+  if(c==='app/db-unreachable')return 'Cannot reach the database. Create the Realtime Database in Firebase and check databaseURL.';
+  if(c==='app/setup-failed')return 'Setup failed. Check that the Database Rules are published.';
   if(/invalid-credential|wrong-password|user-not-found|invalid-login/.test(c))return 'Wrong email or password. Check spelling / Caps Lock, or tap Forgot password.';
   if(c==='auth/too-many-requests')return 'Too many attempts. Wait a few minutes and try again.';
   if(c==='auth/email-already-in-use')return 'That email already has an account.';
@@ -449,10 +451,15 @@ async function onAuth(user){
     let prof;
     try{const sn=await withTimeout(fbDb.ref('users/'+user.uid).once('value'),8000);prof=sn.val();if(prof)localStorage.setItem('c2_profile',JSON.stringify({uid:user.uid,prof}));}
     catch(e){const c=JSON.parse(localStorage.getItem('c2_profile')||'null');if(c&&c.uid===user.uid)prof=c.prof;else throw e;}
-    if(!prof||!RANK[prof.role]){loginMsg('This account has no access yet. Ask the Admin to add you.');await fbAuth.signOut();return;}
+    if(!prof||!RANK[prof.role]){loginMsg('This login has no profile yet. If you are the owner, tap First-time setup below and use the same email and password. Staff: ask the Admin to add you.');await fbAuth.signOut();return;}
     if(prof.active!==true){loginMsg('Your account is disabled. Contact the Admin.');await fbAuth.signOut();return;}
     await startSession(user,prof);
-  }catch(e){console.error(e);loginMsg('Could not load your profile. Check your internet.');try{await fbAuth.signOut();}catch{}}
+  }catch(e){console.error(e);
+    const c=(e&&e.code)||'',m=(e&&e.message)||'';let msg;
+    if(/permission/i.test(c+m))msg='Database rules are blocking access. Firebase → Realtime Database → Rules → paste database.rules.json → Publish.';
+    else if(/timeout/i.test(m))msg='Cannot reach the database. Create the Realtime Database in Firebase and check databaseURL is the same as shown there.';
+    else msg='Could not load your profile: '+(m||c);
+    loginMsg(msg);try{await fbAuth.signOut();}catch{}}
 }
 async function startSession(user,prof){
   CU={id:user.uid,name:prof.name||user.email,role:prof.role,email:user.email};
@@ -483,10 +490,16 @@ async function doLogin(e){
 async function firstSetup(name,email,pw){
   SETUP=true;
   try{
-    const cred=await fbAuth.createUserWithEmailAndPassword(email,pw);
+    let cred;
+    try{cred=await fbAuth.createUserWithEmailAndPassword(email,pw);}
+    catch(e){if(e&&e.code==='auth/email-already-in-use')cred=await fbAuth.signInWithEmailAndPassword(email,pw);else throw e;}   // resume an unfinished setup
     const prof={id:cred.user.uid,name,email,role:'admin',active:true,at:new Date().toISOString()};
-    try{await fbDb.ref('users/'+cred.user.uid).set(prof);}
-    catch(e){try{await cred.user.delete();}catch{}const er=new Error('setup');er.code='app/setup-closed';throw er;}
+    try{await withTimeout(fbDb.ref('users/'+cred.user.uid).set(prof),10000);}
+    catch(e){
+      const er=new Error('setup'),m=(e&&(e.code||e.message))||'';
+      er.code=/timeout/i.test(m)?'app/db-unreachable':/permission/i.test(m)?'app/setup-closed':'app/setup-failed';
+      try{await fbAuth.signOut();}catch{}
+      throw er;}
     LOGIN_EXPLICIT=true;SETUP=false;await startSession(cred.user,prof);
   }finally{SETUP=false;}
 }
