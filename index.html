@@ -214,6 +214,7 @@ tbody tr:hover td{background:var(--s2);}
 .lf .lb:disabled{opacity:.6;cursor:wait;}
 .lf .lk{display:block;text-align:center;margin-top:10px;font-size:11px;color:#60A5FA;cursor:pointer;background:none;border:none;font-family:inherit;width:100%;}
 .lerr{font-size:12px;color:#F87171;min-height:16px;margin-top:8px;text-align:center;}
+.pri{width:78px;padding:2px 5px;border:1px dashed var(--pr);border-radius:4px;font-size:11px;font-family:inherit;background:var(--surface);color:var(--tx);}
 </style>
 </head>
 <body>
@@ -667,15 +668,30 @@ function rPG(prods){
 }
 function pEnter(e){if(e.key!=='Enter')return;const q=document.getElementById('psq').value.trim().toLowerCase();if(!q)return;const prods=db.get(K.p);const m=prods.find(p=>p.sku&&p.sku.toLowerCase()===q)||(prods.filter(p=>p.name.toLowerCase().includes(q)).length===1?prods.filter(p=>p.name.toLowerCase().includes(q))[0]:null);if(m){aCart(m.id);document.getElementById('psq').value='';fProds();}else toast('⚠️ No exact match','warn');}
 function fProds(){const q=document.getElementById('psq').value.toLowerCase(),cat=document.getElementById('pscat').value;const prods=db.get(K.p).filter(p=>(!q||p.name.toLowerCase().includes(q)||(p.sku||'').toLowerCase().includes(q))&&(!cat||p.cat===cat));document.getElementById('pg').innerHTML=rPG(prods);}
-function aCart(id){const p=db.get(K.p).find(x=>x.id===id);if(!p)return;if((p.stock||0)<=0){toast('⚠️ Out of stock!','warn');return;}const ex=cart.find(c=>c.id===id);if(ex){if(ex.qty>=p.stock){toast('⚠️ Not enough stock!','warn');return;}ex.qty++;}else cart.push({id,name:p.name,unit:p.unit||'pcs',price:parseFloat(p.sell||0),qty:1,max:p.stock});rCart();}
+function aCart(id){const p=db.get(K.p).find(x=>x.id===id);if(!p)return;if((p.stock||0)<=0){toast('⚠️ Out of stock!','warn');return;}const ex=cart.find(c=>c.id===id);if(ex){if(ex.qty>=p.stock){toast('⚠️ Not enough stock!','warn');return;}ex.qty++;}else cart.push({id,name:p.name,unit:p.unit||'pcs',price:parseFloat(p.sell||0),orig:parseFloat(p.sell||0),qty:1,max:p.stock});rCart();}
 function rmCart(id){cart=cart.filter(c=>c.id!==id);rCart();}
 function clearCart(){cart=[];rCart();}
 function sQty(id,v){const item=cart.find(c=>c.id===id);if(!item)return;const q=parseInt(v)||1;if(q<=0){rmCart(id);return;}if(q>item.max){toast('⚠️ Max: '+item.max,'warn');return;}item.qty=q;rCart();}
 function aQty(id,d){const item=cart.find(c=>c.id===id);if(item)sQty(id,item.qty+d);}
+const canEditPrice=()=>!!CU&&(CU.role!=='cashier'||db.go(K.cfg,{}).cashierPrice!==false);
+function priceCell(c){
+  if(!canEditPrice())return `<div class="cip">${fmt(c.price)} / ${c.unit}</div>`;
+  const ch=c.orig!==undefined&&Math.abs(c.price-c.orig)>0.001;
+  return `<div class="cip">Rs. <input class="pri" type="number" inputmode="decimal" min="0" step="any" value="${c.price}" onchange="sPrice('${c.id}',this.value)"> / ${c.unit}${ch?` <span style="color:#D97706;">(list ${fmt(c.orig)})</span>`:''}</div>`;
+}
+function sPrice(id,v){
+  if(!canEditPrice()){toast('⛔ Price change is not allowed for your role','err');rCart();return;}
+  const item=cart.find(c=>c.id===id);if(!item)return;
+  const n=parseFloat(v);if(!isFinite(n)||n<0){toast('⚠️ Enter a valid price','warn');rCart();return;}
+  const p=db.get(K.p).find(x=>x.id===id);
+  item.price=Math.round(n*100)/100;
+  if(p&&p.cost>0&&item.price<p.cost)toast('⚠️ Below cost price ('+fmt(p.cost)+')','warn');
+  rCart();
+}
 function rCart(){
   const b=document.getElementById('cb');if(!b)return;
   if(!cart.length){b.innerHTML='<div class="em" style="padding:24px 10px;"><div class="ei">🛒</div><p style="font-size:11px;">Tap products to add</p></div>';}
-  else{b.innerHTML=cart.map(c=>`<div class="ci"><div class="cii"><div class="cin">${c.name}</div><div class="cip">${fmt(c.price)} / ${c.unit}</div></div><div class="cq"><button class="qb" onclick="aQty('${c.id}',-1)">−</button><input class="qi" type="number" value="${c.qty}" min="1" max="${c.max}" onchange="sQty('${c.id}',this.value)"><button class="qb" onclick="aQty('${c.id}',1)">+</button></div><div class="ct2">${fmt(c.price*c.qty)}</div><span class="cd" onclick="rmCart('${c.id}')">×</span></div>`).join('');}
+  else{b.innerHTML=cart.map(c=>`<div class="ci"><div class="cii"><div class="cin">${c.name}</div>${priceCell(c)}</div><div class="cq"><button class="qb" onclick="aQty('${c.id}',-1)">−</button><input class="qi" type="number" value="${c.qty}" min="1" max="${c.max}" onchange="sQty('${c.id}',this.value)"><button class="qb" onclick="aQty('${c.id}',1)">+</button></div><div class="ct2">${fmt(c.price*c.qty)}</div><span class="cd" onclick="rmCart('${c.id}')">×</span></div>`).join('');}
   updBadge();
   recalc();
 }
@@ -763,6 +779,8 @@ async function checkout(){
       upd['movements/'+id]={id,pid:ci.id,pname:ci.name,type:'sale',qty:ci.qty,prev:(after[ci.id]||0)+ci.qty,next:after[ci.id]||0,note:'Invoice: '+inv.no,uid2:CU.id,uname:CU.name,at:inv.at};});
     const aid='au_'+inv.id;
     upd['audit/'+aid]={id:aid,userId:CU.id,userName:CU.name,role:CU.role,action:'INVOICE_CREATED',entity:'invoice',entityId:inv.id,prev:'',next:`${inv.no} — ${fmt(inv.total)}`,at:inv.at};
+    inv.items.forEach(ci=>{if(ci.orig!==undefined&&Math.abs(ci.price-ci.orig)>0.001){const pid='au_po_'+inv.id+'_'+ci.id;
+      upd['audit/'+pid]={id:pid,userId:CU.id,userName:CU.name,role:CU.role,action:'PRICE_OVERRIDE',entity:'invoice',entityId:inv.id,prev:'list '+ci.orig,next:`${ci.name}: sold at ${ci.price} (${inv.no})`,at:inv.at};}});
     await fbDb.ref().update(upd);
     if(inv.custId&&inv.balance>0)await fbDb.ref('customers/'+inv.custId+'/credit').transaction(c=>(typeof c==='number'?c:0)+inv.balance);
   }catch(e){console.error('post-sale bookkeeping',e);}
@@ -1507,6 +1525,10 @@ return`<div class="ph"><div class="pht">Settings</div></div>
       <div style="font-size:12px;color:var(--mu);margin-bottom:10px;">Copies products, customers, invoices etc. from your previous version (this device + old cloud data) into the new secure database. Nothing is overwritten. Safe to run again.</div>
       <button class="btn bp" onclick="migrateLegacy()">📥 Import old data</button>
     </div>
+    <div class="card"><div class="ct">💲 Price change while billing</div>
+      <div style="font-size:12px;color:var(--mu);margin-bottom:10px;">Admin and Manager can always change an item's price on the bill (tap the price in the cart). Every change is saved in the Audit Log with the list price.</div>
+      <label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size:13px;"><input type="checkbox" ${db.go(K.cfg,{}).cashierPrice!==false?'checked':''} onchange="saveCashierPrice(this.checked)"> Cashiers can also change price</label>
+    </div>
     <div class="card"><div class="ct">🌙 Appearance</div>
       <div style="display:flex;align-items:center;justify-content:space-between;">
         <span style="font-size:13px;">Dark Mode</span>
@@ -1524,6 +1546,7 @@ function upLogo(e){const f=e.target.files[0];if(!f)return;if(f.size>200*1024){to
 function rmLogo(){const co=getCo();co.logo='';db.so(K.co,co);go('settings');toast('🗑️ Logo removed');}
 function saveCo(){const co=getCo();co.name=document.getElementById('con').value.trim()||co.name;co.type=document.getElementById('cot').value.trim();co.address=document.getElementById('coa').value.trim();co.phone=document.getElementById('cop').value.trim();co.email=document.getElementById('coe').value.trim();co.tin=document.getElementById('coti').value.trim();co.vatReg=document.getElementById('covr').value.trim();co.printSize=document.getElementById('cops').value;db.so(K.co,co);const el=document.getElementById('co-disp');if(el)el.textContent=co.name;toast('✅ Company info saved!');}
 function saveVAT(){const en=document.getElementById('ven').checked,rate=parseFloat(document.getElementById('vrate').value)||18;db.so(K.vt,{enabled:en,rate});toast(`✅ VAT ${en?`enabled at ${rate}%`:'disabled'}!`);}
+function saveCashierPrice(on){db.so(K.cfg,{...db.go(K.cfg,{}),cashierPrice:!!on});toast(on?'✅ Cashiers can change price':'🔒 Only Admin/Manager can change price');}
 function changeMyPw(){fbAuth.sendPasswordResetEmail(CU.email).then(()=>toast('📧 Password reset link sent to '+CU.email)).catch(e=>toast('❌ '+authMsg(e),'err'));}
 async function exportData(){
   if(CU?.role!=='admin'){toast('⛔ Admin only','err');return;}
